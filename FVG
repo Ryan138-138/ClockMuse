@@ -1,0 +1,276 @@
+
+//+------------------------------------------------------------------+
+//|                  XAUUSD FVG DETECTOR                             |
+//|                  MetaTrader 5 - MQL5                             |
+//|                  Bullish and Bearish Fair Value Gaps             |
+//+------------------------------------------------------------------+
+#property copyright "Custom FVG Indicator"
+#property version   "1.00"
+#property indicator_chart_window
+#property indicator_plots 0
+
+//--- Detection settings
+input int  LookbackBars       = 500;
+input int  ExtendBars         = 30;
+input bool ShowBullishFVG     = true;
+input bool ShowBearishFVG     = true;
+
+//--- Alert settings
+input bool EnablePopupAlert   = true;
+input bool EnablePushAlert    = false;
+
+//--- Display settings
+input color BullishColor      = clrLimeGreen;
+input color BearishColor      = clrTomato;
+input color MitigatedColor    = clrSilver;
+input int   RectangleWidth    = 1;
+
+//--- Object prefix
+string Prefix = "XAU_FVG_";
+
+//--- Alert tracking
+datetime LastProcessedBar = 0;
+
+//+------------------------------------------------------------------+
+//| Initialization                                                   |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   IndicatorSetString(INDICATOR_SHORTNAME,
+                      "XAUUSD Fair Value Gap Detector");
+
+   return(INIT_SUCCEEDED);
+}
+
+//+------------------------------------------------------------------+
+//| Remove indicator objects                                         |
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   ObjectsDeleteAll(0, Prefix);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| Check bullish FVG                                                |
+//+------------------------------------------------------------------+
+bool IsBullishFVG(
+   int i,
+   const double &high[],
+   const double &low[]
+)
+{
+   return (high[i+2] < low[i]);
+}
+
+//+------------------------------------------------------------------+
+//| Check bearish FVG                                                |
+//+------------------------------------------------------------------+
+bool IsBearishFVG(
+   int i,
+   const double &high[],
+   const double &low[]
+)
+{
+   return (low[i+2] > high[i]);
+}
+
+//+------------------------------------------------------------------+
+//| Check if price has revisited a gap                               |
+//+------------------------------------------------------------------+
+bool IsMitigated(
+   int index,
+   double gapTop,
+   double gapBottom,
+   const double &high[],
+   const double &low[]
+)
+{
+   // Check candles formed after the FVG
+   for(int j = index-1; j >= 0; j--)
+   {
+      if(low[j] <= gapTop && high[j] >= gapBottom)
+         return true;
+   }
+
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Draw FVG rectangle                                               |
+//+------------------------------------------------------------------+
+void DrawFVG(
+   string name,
+   datetime startTime,
+   datetime endTime,
+   double gapTop,
+   double gapBottom,
+   color zoneColor
+)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(
+         0,
+         name,
+         OBJ_RECTANGLE,
+         0,
+         startTime,
+         gapTop,
+         endTime,
+         gapBottom
+      );
+   }
+   else
+   {
+      ObjectMove(0, name, 0, startTime, gapTop);
+      ObjectMove(0, name, 1, endTime, gapBottom);
+   }
+
+   ObjectSetInteger(0, name, OBJPROP_COLOR, zoneColor);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, RectangleWidth);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
+   ObjectSetInteger(0, name, OBJPROP_FILL, true);
+   ObjectSetInteger(0, name, OBJPROP_BACK, true);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+}
+
+//+------------------------------------------------------------------+
+//| Send FVG alert                                                   |
+//+------------------------------------------------------------------+
+void SendFVGAlert(string direction, double top, double bottom)
+{
+   string message =
+      _Symbol + " " +
+      EnumToString(_Period) +
+      " " + direction +
+      " FVG detected. Zone: " +
+      DoubleToString(bottom, _Digits) +
+      " - " +
+      DoubleToString(top, _Digits);
+
+   if(EnablePopupAlert)
+      Alert(message);
+
+   if(EnablePushAlert)
+      SendNotification(message);
+}
+
+//+------------------------------------------------------------------+
+//| Main calculation                                                 |
+//+------------------------------------------------------------------+
+int OnCalculate(
+   const int rates_total,
+   const int prev_calculated,
+   const datetime &time[],
+   const double &open[],
+   const double &high[],
+   const double &low[],
+   const double &close[],
+   const long &tick_volume[],
+   const long &volume[],
+   const int &spread[]
+)
+{
+   if(rates_total < 4)
+      return 0;
+
+   // Use series indexing: 0 = current candle
+   ArraySetAsSeries(time, true);
+   ArraySetAsSeries(high, true);
+   ArraySetAsSeries(low, true);
+
+   int limit = MathMin(LookbackBars, rates_total-3);
+
+   int seconds = PeriodSeconds(_Period);
+
+   if(seconds <= 0)
+      seconds = 60;
+
+   datetime rightTime =
+      time[0] + (datetime)(seconds * ExtendBars);
+
+   //--- Scan historical candles
+   for(int i = limit; i >= 1; i--)
+   {
+      string id = IntegerToString((long)time[i+1]);
+
+      //--- Bullish FVG
+      if(ShowBullishFVG && IsBullishFVG(i, high, low))
+      {
+         double bottom = high[i+2];
+         double top    = low[i];
+
+         bool mitigated =
+            IsMitigated(i, top, bottom, high, low);
+
+         color zoneColor =
+            mitigated ? MitigatedColor : BullishColor;
+
+         DrawFVG(
+            Prefix + "BULL_" + id,
+            time[i+2],
+            rightTime,
+            top,
+            bottom,
+            zoneColor
+         );
+      }
+
+      //--- Bearish FVG
+      if(ShowBearishFVG && IsBearishFVG(i, high, low))
+      {
+         double bottom = high[i];
+         double top    = low[i+2];
+
+         bool mitigated =
+            IsMitigated(i, top, bottom, high, low);
+
+         color zoneColor =
+            mitigated ? MitigatedColor : BearishColor;
+
+         DrawFVG(
+            Prefix + "BEAR_" + id,
+            time[i+2],
+            rightTime,
+            top,
+            bottom,
+            zoneColor
+         );
+      }
+   }
+
+   //--- Alert only once for each newly closed candle
+   if(LastProcessedBar == 0)
+   {
+      LastProcessedBar = time[1];
+   }
+   else if(time[1] != LastProcessedBar)
+   {
+      LastProcessedBar = time[1];
+
+      if(ShowBullishFVG && IsBullishFVG(1, high, low))
+      {
+         SendFVGAlert(
+            "BULLISH",
+            low[1],
+            high[3]
+         );
+      }
+
+      if(ShowBearishFVG && IsBearishFVG(1, high, low))
+      {
+         SendFVGAlert(
+            "BEARISH",
+            low[3],
+            high[1]
+         );
+      }
+   }
+
+   ChartRedraw();
+
+   return rates_total;
+}
+//+------------------------------------------------------------------+
